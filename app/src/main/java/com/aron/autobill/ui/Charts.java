@@ -76,14 +76,22 @@ public class Charts {
         }
     }
 
-    /** 实心饼图（分类占比，扇区上标注类别 / 金额 / 百分比） */
+    /** 实心饼图（分类占比，扇区上标注类别 / 金额 / 百分比；点击任意扇区回调详情） */
     public static class PieView extends View {
+        /** 扇区点击回调：index 对应 setSegments 列表的下标，小扇区同样可点 */
+        public interface OnSegmentClickListener {
+            void onSegmentClick(int index);
+        }
+
         private List<Segment> segments;
+        private OnSegmentClickListener clickListener;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint gap = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float gapPx;
         private int labelColor = 0xFFFFFFFF;
+        // 绘制时记下的几何信息，点击命中要用
+        private float pieCx, pieCy, pieRadius, pieTotal;
 
         public PieView(Context c) {
             super(c);
@@ -96,6 +104,48 @@ public class Charts {
         public void setSegments(List<Segment> segs) {
             segments = segs;
             invalidate();
+        }
+
+        public void setOnSegmentClickListener(OnSegmentClickListener l) {
+            clickListener = l;
+            setClickable(l != null);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_UP
+                    && clickListener != null && segments != null && !segments.isEmpty()) {
+                int idx = segmentAt(ev.getX(), ev.getY());
+                if (idx >= 0) {
+                    performClick();
+                    clickListener.onSegmentClick(idx);
+                    return true;
+                }
+            }
+            return super.onTouchEvent(ev);
+        }
+
+        @Override
+        public boolean performClick() {
+            super.performClick();
+            return true;
+        }
+
+        /** 命中测试：点落在饼面内则返回扇区下标，否则 -1。角度判定不依赖扇区大小，1% 的块也点得到 */
+        private int segmentAt(float x, float y) {
+            float dx = x - pieCx, dy = y - pieCy;
+            float dist = (float) Math.sqrt(dx * dx + dy * dy);
+            if (dist > pieRadius) return -1;
+            float total = pieTotal;
+            if (total <= 0) return -1;
+            float deg = (float) Math.toDegrees(Math.atan2(dy, dx)) + 90f;   // 与绘制起点 -90° 对齐
+            if (deg < 0) deg += 360f;
+            float acc = 0;
+            for (int i = 0; i < segments.size(); i++) {
+                acc += Math.max(0.5f, segments.get(i).ratio / total * 360f);
+                if (deg < acc) return i;
+            }
+            return segments.size() - 1;
         }
 
         @Override
@@ -118,6 +168,11 @@ public class Charts {
             float start = -90f;
             float cx = rect.centerX(), cy = rect.centerY();
             float radius = size / 2;
+            // 记下几何信息，点击命中测试（segmentAt）要用
+            pieCx = cx;
+            pieCy = cy;
+            pieRadius = radius;
+            pieTotal = total;
             text.setTextAlign(Paint.Align.CENTER);
             text.setColor(labelColor);
 
@@ -182,7 +237,7 @@ public class Charts {
         }
     }
 
-    /** 折线图（趋势）：平滑曲线 + 点击任一点显示金额 */
+    /** 折线图（趋势）：平滑曲线 + 纵轴金额刻度 + 参照线 + 点击任一点显示金额 */
     public static class LineChartView extends View {
         private float[] values;      // 各点金额（元）
         private String[] labels;     // X 轴标签
@@ -194,11 +249,15 @@ public class Charts {
         private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bubbleTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint refPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint refTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private float labelPx;
         private int touchedIndex = -1;   // 当前选中点
         private int labelStep = 2;       // X 轴标签显示步长
         private float[] xs, ys;          // 各点屏幕坐标（点击命中和气泡定位用）
-        private boolean showValues;      // 是否在数据点上方标注金额
+        /** 参照线（对比基准，如日均/月均）：值（元）与右侧标签 */
+        private float refValue = -1f;
+        private String refLabel;
 
         public LineChartView(Context c) {
             super(c);
@@ -209,13 +268,16 @@ public class Charts {
             bubbleTextPaint.setColor(0xFFFFFFFF);
             bubbleTextPaint.setTextSize(Ui.dp(c, 11));
             bubbleTextPaint.setTextAlign(Paint.Align.CENTER);
-            valuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            valuePaint.setTextSize(Ui.dp(c, 9));
-            valuePaint.setTextAlign(Paint.Align.CENTER);
-            valuePaint.setColor(lineColor);
+            refPaint.setStyle(Paint.Style.STROKE);
+            refPaint.setStrokeWidth(Ui.dp(c, 1f));
+            refPaint.setColor(0xFFFF9F43);
+            refPaint.setPathEffect(new android.graphics.DashPathEffect(
+                    new float[]{Ui.dp(c, 5), Ui.dp(c, 4)}, 0));
+            refTextPaint.setTextSize(Ui.dp(c, 9));
+            refTextPaint.setTextAlign(Paint.Align.RIGHT);
+            refTextPaint.setColor(0xFFFF9F43);
             setClickable(true);
         }
-        private final Paint valuePaint;
 
         public void setData(float[] values, String[] labels, int touchedIndex) {
             setData(values, labels, touchedIndex, 2, null);
@@ -236,9 +298,13 @@ public class Charts {
             invalidate();
         }
 
-        /** 是否在每个数据点上方标注金额（默认关，避免点密时糊成一片） */
-        public void setShowValues(boolean show) {
-            this.showValues = show;
+        /**
+         * 对比参照线（横向虚线，如「日均 88」）。
+         * 值为 0 或负数时不画。
+         */
+        public void setRefLine(float value, String label) {
+            this.refValue = value;
+            this.refLabel = label;
             invalidate();
         }
 
@@ -290,34 +356,46 @@ public class Charts {
             super.onDraw(canvas);
             if (values == null || values.length == 0) return;
             float w = getWidth(), h = getHeight();
-            float padL = Ui.dp(getContext(), 8);
+            // 左侧留出纵轴刻度文字的宽度，刻度不再压在曲线上
+            float padL = Ui.dp(getContext(), 40);
+            float padR = Ui.dp(getContext(), 6);
             float padB = Ui.dp(getContext(), 22);
             float padT = Ui.dp(getContext(), 12);
-            float chartW = w - padL * 2;
+            float chartW = w - padL - padR;
             float chartH = h - padB - padT;
 
-            // 网格横线
+            // 纵轴基准恒为 0：曲线永远画在基线上方，不下负轴。
+            // 顶部留白：按最大值上浮 15% 再取「整刻度」，曲线不会贴到上边界，
+            // 刻度线也落在整齐的数值上（0 / 整 / 整 / 整）。
+            float rawMax = 0;
+            for (float v : values) if (v > rawMax) rawMax = v;
+            if (refValue > rawMax) rawMax = refValue;   // 参照线同样不能出界
+            if (rawMax <= 0) rawMax = 1;   // 全 0 时给最小刻度，避免除零
+            float step = niceStep(rawMax * 1.15f / 3f);
+            float max = step * 3f;   // 3 段刻度，4 条横线
+
+            // 网格横线 + 左侧金额刻度
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(Ui.dp(getContext(), 0.8f));
             paint.setColor(gridColor);
+            textPaint.setTextAlign(Paint.Align.RIGHT);
+            textPaint.setTextSize(Ui.dp(getContext(), 9));
             for (int i = 0; i <= 3; i++) {
                 float y = padT + chartH * i / 3f;
-                canvas.drawLine(padL, y, w - padL, y, paint);
+                canvas.drawLine(padL, y, w - padR, y, paint);
+                textPaint.setColor(labelColor);
+                canvas.drawText(fmtTick(step * (3 - i)), padL - Ui.dp(getContext(), 5),
+                        y + Ui.dp(getContext(), 3), textPaint);
             }
-
-            // 纵轴基准恒为 0：曲线永远画在基线上方，不下负轴
-            float max = 0;
-            for (float v : values) if (v > max) max = v;
-            if (max <= 0) max = 1;   // 全 0 时给最小刻度，避免除零
 
             // Catmull-Rom 样条转三次贝塞尔：真正的平滑曲线，
             // 每个数据点的切线由相邻点决定，曲线过点且处处光滑
             Path path = new Path();
-            float step = values.length > 1 ? chartW / (values.length - 1) : chartW;
+            float stepX = values.length > 1 ? chartW / (values.length - 1) : chartW;
             xs = new float[values.length];
             ys = new float[values.length];
             for (int i = 0; i < values.length; i++) {
-                xs[i] = padL + step * i;
+                xs[i] = padL + stepX * i;
                 float v = Math.max(0, values[i]);   // 负值钳到 0
                 ys[i] = padT + chartH * (1 - v / max);
             }
@@ -339,6 +417,20 @@ public class Charts {
                 c2y = clamp(c2y, padT, padT + chartH);
                 path.cubicTo(c1x, c1y, c2x, c2y, x2, y2);
             }
+
+            // 对比参照线：横向虚线，画在曲线下层，右上角带说明文字
+            if (refValue > 0) {
+                float refY = padT + chartH * (1 - refValue / max);
+                paint.setColor(refPaint.getColor());
+                paint.setPathEffect(refPaint.getPathEffect());
+                canvas.drawLine(padL, refY, w - padR, refY, paint);
+                paint.setPathEffect(null);
+                if (refLabel != null) {
+                    canvas.drawText(refLabel, w - padR, refY - Ui.dp(getContext(), 4),
+                            refTextPaint);
+                }
+            }
+
             paint.setColor(lineColor);
             paint.setStrokeWidth(Ui.dp(getContext(), 3f));
             paint.setStrokeCap(Paint.Cap.ROUND);
@@ -362,19 +454,6 @@ public class Charts {
                 if (sel) {   // 选中点挖白心，更醒目
                     paint.setColor(0xFFFFFFFF);
                     canvas.drawCircle(xs[i], ys[i], Ui.dp(getContext(), 2.2f), paint);
-                }
-            }
-
-            // 每个点的金额标注：只标非零；密集时上下错行避免叠字
-            if (showValues) {
-                valuePaint.setColor(lineColor);
-                boolean dense = values.length > 16;
-                for (int i = 0; i < values.length; i++) {
-                    if (values[i] <= 0) continue;
-                    if (i == touchedIndex) continue;      // 选中点已有气泡，不重复
-                    float offset = Ui.dp(getContext(), 7)
-                            + (dense && (i % 2 == 1) ? Ui.dp(getContext(), 10) : 0);
-                    canvas.drawText(fmtYuan(values[i]), xs[i], ys[i] - offset, valuePaint);
                 }
             }
 
@@ -418,6 +497,40 @@ public class Charts {
 
         private static float clamp(float v, float lo, float hi) {
             return v < lo ? lo : (v > hi ? hi : v);
+        }
+
+        /**
+         * 把任意正值向上取到 1 / 2 / 2.5 / 5 / 10 × 10^n 的「整刻度」，
+         * 纵轴刻度线落在人眼好读的数值上。
+         */
+        private static float niceStep(float raw) {
+            if (raw <= 0) return 1;
+            double exp = Math.floor(Math.log10(raw));
+            double base = Math.pow(10, exp);
+            float f = (float) (raw / base);
+            float m;
+            if (f <= 1) m = 1;
+            else if (f <= 2) m = 2;
+            else if (f <= 2.5f) m = 2.5f;
+            else if (f <= 5) m = 5;
+            else m = 10;
+            return (float) (m * base);
+        }
+
+        /** 纵轴刻度文字：大数压成「1.2万」，小数去尾零，控制在 5 字符内 */
+        private static String fmtTick(float v) {
+            if (v <= 0) return "0";
+            if (v >= 10000f) {
+                float wv = v / 10000f;
+                if (Math.abs(wv - Math.round(wv)) < 0.05f) {
+                    return Math.round(wv) + "万";
+                }
+                return String.format(Locale.CHINA, "%.1f", wv) + "万";
+            }
+            if (Math.abs(v - Math.round(v)) < 0.005f) {
+                return String.valueOf(Math.round(v));
+            }
+            return String.format(Locale.CHINA, "%.1f", v);
         }
 
         private static String fmtYuan(float v) {

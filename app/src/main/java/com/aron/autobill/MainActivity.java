@@ -1,5 +1,6 @@
 package com.aron.autobill;
 
+import android.app.DatePickerDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -74,6 +75,8 @@ public class MainActivity extends AppCompatActivity {
     private int selectedMonth = Calendar.getInstance().get(Calendar.MONTH);
     /** 周报选中周的周一 00:00（默认本周） */
     private long selectedWeekMonday = weekStart();
+    /** 报表跳转定位的那天 00:00（-1 = 未定位，高亮今天） */
+    private long focusDayTs = -1L;
 
     /** 监听自愈：是否已排了一次延迟复检，避免每次 onResume 叠一堆任务 */
     private boolean healCheckScheduled;
@@ -751,11 +754,28 @@ public class MainActivity extends AppCompatActivity {
         contentReport.addView(trendCard, tLp);
         LinearLayout trendInner = cardInner();
         trendCard.addView(trendInner);
+        // 标题行：趋势标题 + 跳转日期入口
+        LinearLayout trendTitleRow = new LinearLayout(this);
+        trendTitleRow.setOrientation(LinearLayout.HORIZONTAL);
+        trendTitleRow.setGravity(Gravity.CENTER_VERTICAL);
+        trendInner.addView(trendTitleRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         TextView trendTitle = new TextView(this);
         trendTitle.setText(rangeName + (reportType == 1 ? "支出" : "收入") + "趋势");
         trendTitle.setTextSize(13);
         trendTitle.setTextColor(col(R.color.ink_sub));
-        trendInner.addView(trendTitle);
+        trendTitleRow.addView(trendTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView jumpBtn = new TextView(this);
+        jumpBtn.setText("跳转日期 ▾");
+        jumpBtn.setTextSize(12);
+        jumpBtn.setTextColor(col(R.color.primary));
+        jumpBtn.setPadding(dp(10), dp(4), 0, dp(4));
+        jumpBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickFocusDate(); }
+        });
+        trendTitleRow.addView(jumpBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Charts.LineChartView line = new Charts.LineChartView(this);
         float[] values = new float[bucketCount];
         // 每个点按笔数计：同一时间段可能多笔，点击气泡要显示合计 + 笔数
@@ -788,15 +808,26 @@ public class MainActivity extends AppCompatActivity {
         }
         int hi = -1;
         if (bucket == 0) {
-            long todayStart = dayStart();
-            if (todayStart >= from && todayStart <= to) {
-                hi = (int) ((todayStart - from) / 86400000L);
+            // 优先定位用户跳转的那天，没跳转才高亮今天
+            if (focusDayTs > 0 && focusDayTs >= from && focusDayTs <= to) {
+                hi = (int) ((focusDayTs - from) / 86400000L);
+            } else {
+                long todayStart = dayStart();
+                if (todayStart >= from && todayStart <= to) {
+                    hi = (int) ((todayStart - from) / 86400000L);
+                }
             }
+        } else if (focusDayTs > 0 && focusDayTs >= from && focusDayTs <= to) {
+            cal.setTimeInMillis(focusDayTs);
+            hi = cal.get(Calendar.MONTH);
         } else if (selectedYear == Calendar.getInstance().get(Calendar.YEAR)) {
             hi = Calendar.getInstance().get(Calendar.MONTH);
         }
         line.setData(values, labels, hi, bucket == 0 ? (bucketCount > 10 ? 5 : 1) : 2, tips);
-        line.setShowValues(true);
+        // 对比参照线：日均/月均（换算成元的数值），横向虚线
+        if (avg > 0) {
+            line.setRefLine(avg / 100f, avgLabel + " " + yuanText(avg / 100f));
+        }
         trendInner.addView(line, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // 分类构成
@@ -826,6 +857,34 @@ public class MainActivity extends AppCompatActivity {
                         s[0], "¥" + fmt(fen)));
             }
             pie.setSegments(segs);
+            // 点击任意扇区看详情：类别 / 金额 / 占比 / 笔数。
+            // 小扇区画不下文字，但命中判定按角度算，1% 的块照样点得到。
+            final List<Bill> rangeBills = all;
+            final List<String[]> statsRef = stats;
+            final long totalRef = total;
+            final String rangeRef = rangeName;   // rangeName 在分支里赋值，非 effectively final
+            pie.setOnSegmentClickListener(new Charts.PieView.OnSegmentClickListener() {
+                @Override public void onSegmentClick(int index) {
+                    if (index < 0 || index >= statsRef.size()) return;
+                    String[] s = statsRef.get(index);
+                    long fen = Long.parseLong(s[1]);
+                    int cnt = 0;
+                    for (Bill b : rangeBills) {
+                        String cat = b.category == null || b.category.isEmpty()
+                                ? Category.OTHER : b.category;
+                        if (cat.equals(s[0])) cnt++;
+                    }
+                    String pct = totalRef > 0
+                            ? String.format(Locale.CHINA, "%.2f%%", fen * 100.0 / totalRef)
+                            : "0%";
+                    new MaterialAlertDialogBuilder(MainActivity.this)
+                            .setTitle(Category.iconOf(s[0]) + " " + s[0])
+                            .setMessage("金额 ¥" + fmt(fen) + "\n占比 " + pct
+                                    + " · " + cnt + " 笔\n时间范围 " + rangeRef)
+                            .setPositiveButton("知道了", null)
+                            .show();
+                }
+            });
             catInner.addView(pie, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
 
@@ -1195,6 +1254,59 @@ public class MainActivity extends AppCompatActivity {
                         reloadReport();
                     }
                 })
+                .show();
+    }
+
+    /**
+     * 跳转日期：选任意一天，报表切到包含它的那一周 / 那个月 / 那一年，
+     * 折线图高亮那天的数据点并弹出金额气泡，同时给出当天的收支概况。
+     */
+    private void pickFocusDate() {
+        Calendar now = Calendar.getInstance();
+        if (focusDayTs > 0) {
+            now.setTimeInMillis(focusDayTs);
+        }
+        new DatePickerDialog(this, new DatePickerDialog.OnDateSetListener() {
+            @Override public void onDateSet(android.widget.DatePicker dpView,
+                                            int y, int m, int day) {
+                Calendar c = Calendar.getInstance();
+                c.clear();
+                c.set(y, m, day, 0, 0, 0);
+                long ts = c.getTimeInMillis();
+                // 把报表周期切到包含所选日的那一周 / 月 / 年
+                if (reportTab == 0) {
+                    selectedWeekMonday = mondayOf(ts);
+                } else if (reportTab == 1) {
+                    selectedYear = y;
+                    selectedMonth = m;
+                } else {
+                    selectedYear = y;
+                }
+                focusDayTs = ts;
+                reloadReport();
+                showDaySummary(ts);
+            }
+        }, now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH))
+                .show();
+    }
+
+    /** 当天概况弹窗：支出 / 收入合计与笔数 */
+    private void showDaySummary(long dayStart) {
+        long dayEnd = dayStart + 86399999L;
+        long[] sums = store.sumByTypeRange(dayStart, dayEnd);
+        int expCnt = 0, incCnt = 0;
+        SimpleDateFormat f = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA);
+        for (Bill b : store.recent(2000)) {
+            if (b.ts < dayStart || b.ts > dayEnd) continue;
+            if (b.type == 1) expCnt++;
+            else if (b.type == 2) incCnt++;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(f.format(new Date(dayStart)) + "概况")
+                .setMessage("支出 ¥" + fmt(sums[0]) + " · " + expCnt + " 笔\n"
+                        + "收入 ¥" + fmt(sums[1]) + " · " + incCnt + " 笔\n\n"
+                        + "折线图已定位到当天的数据点，点击可再看金额气泡。")
+                .setPositiveButton("知道了", null)
                 .show();
     }
 
