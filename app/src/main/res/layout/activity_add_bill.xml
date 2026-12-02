@@ -25,6 +25,7 @@
             android:textSize="18sp" />
 
         <TextView
+            android:id="@+id/tv_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
@@ -149,6 +150,20 @@
                             android:textSize="38sp"
                             android:textStyle="bold" />
                     </LinearLayout>
+
+                    <!-- 编辑模式才显示：手动记账时 et_note 兼作商户，编辑时拆成商户 + 条目两栏 -->
+                    <EditText
+                        android:id="@+id/et_merchant"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@android:color/transparent"
+                        android:hint="商户"
+                        android:inputType="text"
+                        android:textColor="@color/ink"
+                        android:textColorHint="@color/ink_sub"
+                        android:textSize="15sp"
+                        android:visibility="gone" />
 
                     <EditText
                         android:id="@+id/et_note"

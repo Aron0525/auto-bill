@@ -31,6 +31,8 @@ app/src/main/java/com/aron/autobill/core/OcrTemplates.java
 app/src/main/java/com/aron/autobill/core/OcrLine.java
 app/src/main/java/com/aron/autobill/core/NotifPolicy.java
 app/src/main/java/com/aron/autobill/core/ScreenPolicy.java
+app/src/main/java/com/aron/autobill/core/SourcePolicy.java
+app/src/main/java/com/aron/autobill/core/FocusIsland.java
 app/src/main/java/com/aron/autobill/core/UpdateChecker.java
 app/src/main/java/com/aron/autobill/core/NotifLog.java
 "
@@ -59,6 +61,8 @@ com.aron.autobill.selftest.GithubUpdateSelftest
 com.aron.autobill.selftest.LlmBenchBaselineSelftest
 com.aron.autobill.selftest.VisualSortSelftest
 com.aron.autobill.selftest.ScreenPolicySelftest
+com.aron.autobill.selftest.SourcePolicySelftest
+com.aron.autobill.selftest.FocusIslandSelftest
 "
 
 FILTER="${1:-}"

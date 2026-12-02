@@ -58,6 +58,13 @@
             android:theme="@style/Theme.AutoBill"
             android:windowSoftInputMode="adjustResize" />
 
+        <!-- 消息来源：默认只监听微信/支付宝，其余需用户逐个打开 -->
+        <activity
+            android:name=".SourceAppsActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AutoBill"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 端到端自检：adb 广播注入文本，走真实落账管道 -->
         <receiver
             android:name=".TestPipeReceiver"

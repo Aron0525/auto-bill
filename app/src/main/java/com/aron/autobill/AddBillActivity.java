@@ -21,20 +21,28 @@ import com.aron.autobill.core.BillStore;
 import com.aron.autobill.core.Category;
 import com.aron.autobill.model.Bill;
 import com.aron.autobill.model.ParseResult;
+import com.aron.autobill.ui.BillEditDialog;
 import com.aron.autobill.ui.OcrHelper;
 import com.aron.autobill.ui.Ui;
 
 import java.text.SimpleDateFormat;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Locale;
 
 /**
  * 记一笔（全屏，参照设计稿）：
  *  支出/收入 Tab + 金额数字键盘 + 分类网格（彩色图标）+ 识图填充
+ *
+ * 编辑模式：intent 里带 bill_id 时，预填已有账单、改标题为「编辑账单」，
+ *  「完成」改为保存修改（走 store.updateFull 并重算去重指纹），隐藏「再记一笔」。
+ *  复用同一个页面，用户改分类/日期的手感和记账完全一致。
  */
 public class AddBillActivity extends AppCompatActivity {
 
     private static final int REQ_PICK_IMAGE = 4001;
+    /** intent extra：要编辑的账单 id；>0 进入编辑模式 */
+    public static final String EXTRA_BILL_ID = "bill_id";
 
     private BillStore store;
 
@@ -42,9 +50,15 @@ public class AddBillActivity extends AppCompatActivity {
     private String category = Category.EXPENSE[0];
     private final StringBuilder amountBuf = new StringBuilder();
 
-    private TextView tvAmount, tabExpense, tabIncome, tvDate;
+    /** 编辑模式下的账单 id，0 = 新增 */
+    private long editingId = 0;
+    /** 当前选中的交易时间（新建=现在，编辑=账单原时间，可点日期行改） */
+    private long selectedTs = System.currentTimeMillis();
+
+    private TextView tvAmount, tabExpense, tabIncome, tvDate, tvTitle;
     private LinearLayout categoryGrid;
-    private EditText etNote;
+    private EditText etNote, etMerchant;
+    private TextView keyAgain;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -58,12 +72,21 @@ public class AddBillActivity extends AppCompatActivity {
         tvDate = findViewById(R.id.tv_date);
         categoryGrid = findViewById(R.id.category_grid);
         etNote = findViewById(R.id.et_note);
+        etMerchant = findViewById(R.id.et_merchant);
+        tvTitle = findViewById(R.id.tv_title);
+        keyAgain = findViewById(R.id.key_again);
+
+        editingId = getIntent().getLongExtra(EXTRA_BILL_ID, 0);
 
         findViewById(R.id.btn_close).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { finish(); }
         });
         findViewById(R.id.btn_ocr).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { pickImage(); }
+        });
+        // 日期行可点：编辑模式补记历史账单，新建模式也能改到过去的日期
+        tvDate.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickDateTime(); }
         });
 
         tabExpense.setOnClickListener(new View.OnClickListener() {
@@ -96,13 +119,81 @@ public class AddBillActivity extends AppCompatActivity {
         findViewById(R.id.key_done).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { done(false); }
         });
-        findViewById(R.id.key_again).setOnClickListener(new View.OnClickListener() {
+        keyAgain.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { done(true); }
         });
+
+        if (editingId > 0) {
+            applyEditMode();
+        } else {
+            renderAmount();
+            renderDate();
+            renderCategories();
+        }
+    }
+
+    /** 编辑模式：预填账单原值，切换标题/按钮文案，隐藏「再记一笔」和识图 */
+    private void applyEditMode() {
+        Bill b = store.findById(editingId);
+        if (b == null) {
+            Toast.makeText(this, "这笔账已不存在", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        tvTitle.setText("编辑账单");
+        keyAgain.setVisibility(View.GONE);
+        findViewById(R.id.btn_ocr).setVisibility(View.GONE);
+        ((TextView) findViewById(R.id.key_done)).setText("保存");
+        etMerchant.setVisibility(View.VISIBLE);
+
+        type = b.type;
+        selectedTs = b.ts;
+        category = b.category == null ? Category.OTHER : b.category;
+        // 分类可能不在当前方向列表里（历史脏数据），退回该方向第一类
+        boolean found = false;
+        for (String c : Category.of(type)) if (c.equals(category)) { found = true; break; }
+        if (!found) category = Category.of(type)[0];
+
+        amountBuf.setLength(0);
+        amountBuf.append(BillEditDialog.fenToInput(b.amountFen));
+        etMerchant.setText(b.merchant == null ? "" : b.merchant);
+        etNote.setText(b.note == null ? "" : b.note);
+
+        tabExpense.setTextColor(col(type == 1 ? R.color.ink : R.color.ink_sub));
+        tabExpense.setTypeface(null, type == 1 ? Typeface.BOLD : Typeface.NORMAL);
+        tabIncome.setTextColor(col(type == 2 ? R.color.ink : R.color.ink_sub));
+        tabIncome.setTypeface(null, type == 2 ? Typeface.BOLD : Typeface.NORMAL);
 
         renderAmount();
         renderDate();
         renderCategories();
+    }
+
+    /** 点日期行：先选日期再选时间，确定后更新 selectedTs 与显示 */
+    private void pickDateTime() {
+        final Calendar c = Calendar.getInstance();
+        c.setTimeInMillis(selectedTs);
+        new android.app.DatePickerDialog(this,
+                new android.app.DatePickerDialog.OnDateSetListener() {
+                    @Override public void onDateSet(android.widget.DatePicker view,
+                                                    int year, int month, int dayOfMonth) {
+                        final Calendar picked = Calendar.getInstance();
+                        picked.set(year, month, dayOfMonth,
+                                c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), 0);
+                        new android.app.TimePickerDialog(AddBillActivity.this,
+                                new android.app.TimePickerDialog.OnTimeSetListener() {
+                                    @Override public void onTimeSet(android.widget.TimePicker v,
+                                                                    int hourOfDay, int minute) {
+                                        picked.set(Calendar.HOUR_OF_DAY, hourOfDay);
+                                        picked.set(Calendar.MINUTE, minute);
+                                        picked.set(Calendar.SECOND, 0);
+                                        selectedTs = picked.getTimeInMillis();
+                                        renderDate();
+                                    }
+                                }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), true).show();
+                    }
+                }, c.get(Calendar.YEAR), c.get(Calendar.MONTH),
+                c.get(Calendar.DAY_OF_MONTH)).show();
     }
 
     private void bindKey(int id, final String ch) {
@@ -155,9 +246,15 @@ public class AddBillActivity extends AppCompatActivity {
     }
 
     private void renderDate() {
-        String now = new SimpleDateFormat("'今天' HH:mm", Locale.CHINA)
-                .format(new Date(System.currentTimeMillis()));
-        tvDate.setText(now);
+        Calendar picked = Calendar.getInstance();
+        picked.setTimeInMillis(selectedTs);
+        Calendar today = Calendar.getInstance();
+        boolean sameDay = picked.get(Calendar.YEAR) == today.get(Calendar.YEAR)
+                && picked.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR);
+        String label = sameDay
+                ? new SimpleDateFormat("'今天' HH:mm", Locale.CHINA).format(new Date(selectedTs))
+                : new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(selectedTs));
+        tvDate.setText(label + "  ▾");
     }
 
     private void renderCategories() {
@@ -228,15 +325,22 @@ public class AddBillActivity extends AppCompatActivity {
             Toast.makeText(this, "请输入金额", Toast.LENGTH_SHORT).show();
             return;
         }
-        long fen = BillParser.toFen(amountStr) == null ? 0 : BillParser.toFen(amountStr);
-        if (fen <= 0) {
+        Long fenObj = BillParser.toFen(amountStr);
+        if (fenObj == null || fenObj <= 0) {
             Toast.makeText(this, "金额必须大于 0", Toast.LENGTH_SHORT).show();
             return;
         }
+        long fen = fenObj;
+
+        if (editingId > 0) {
+            saveEdit(fen);
+            return;
+        }
+
         String note = etNote.getText() == null ? "" : etNote.getText().toString().trim();
         if (note.isEmpty()) note = "手动记账";
 
-        long now = System.currentTimeMillis();
+        long now = selectedTs;
         // 语义去重：5 分钟内同方向 + 同金额 + 同商户不重复记
         Bill similar = store.findSimilar(type, fen, note, now - 5 * 60 * 1000L, now + 60_000L);
         if (similar != null) {
@@ -249,9 +353,7 @@ public class AddBillActivity extends AppCompatActivity {
         boolean ok = store.insert(bill);
         if (ok) {
             Toast.makeText(this, "已记账 " + fmtYuan(fen) + " 元", Toast.LENGTH_SHORT).show();
-            Intent refresh = new Intent("com.aron.autobill.BILL_ADDED");
-            refresh.setPackage(getPackageName());
-            sendBroadcast(refresh);
+            notifyChanged();
         } else {
             Toast.makeText(this, "保存失败（可能重复）", Toast.LENGTH_SHORT).show();
         }
@@ -262,6 +364,26 @@ public class AddBillActivity extends AppCompatActivity {
         } else {
             finish();
         }
+    }
+
+    /** 编辑保存：走 updateFull（内部重算去重指纹），日期用 selectedTs */
+    private void saveEdit(long fen) {
+        String merchant = etMerchant.getText() == null ? "" : etMerchant.getText().toString().trim();
+        String note = etNote.getText() == null ? "" : etNote.getText().toString().trim();
+        boolean ok = store.updateFull(editingId, selectedTs, fen, type, category, merchant, note);
+        if (ok) {
+            Toast.makeText(this, "已保存修改", Toast.LENGTH_SHORT).show();
+            notifyChanged();
+            finish();
+        } else {
+            Toast.makeText(this, "保存失败（可能与已有账单重复）", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void notifyChanged() {
+        Intent refresh = new Intent("com.aron.autobill.BILL_ADDED");
+        refresh.setPackage(getPackageName());
+        sendBroadcast(refresh);
     }
 
     /** 识图：从相册选一张图，OCR 识别后自动填充金额/分类/备注 */

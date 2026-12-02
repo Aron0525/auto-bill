@@ -136,14 +136,18 @@ public class AutoBillAccessibilityService extends AccessibilityService {
         // 里面同时有别人的通知、系统提示、快捷开关名，当成一笔交易解析必错。
         if (SYSTEM_UI_PKGS.contains(pkg)) return;
 
+        // ---- 来源准入（与通知监听共用同一份规则）----
+        // 默认只监听微信/支付宝，其余 App 没在设置里打开就整条事件丢弃。
+        // 放在所有采集动作之前：无关 App 的通知/窗口事件连文本都不收集。
+        if (!com.aron.autobill.core.SourcePolicy.enabled(
+                pkg, Prefs.listenOverride(this, pkg))) return;
+
         if (type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-            if (!TARGET_PKGS.contains(pkg)) return;
             handleNotification(event, pkg);
         } else if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            // 读屏通道的准入：快速表 或 ScreenPolicy 认识的包（银行/运营商等）。
-            // 两级判断的理由见 TARGET_PKGS 注释 —— 这里只做廉价短路，
-            // 真正的放行/拦截由 ScreenPolicy.decide 决定。
+            // 读屏还要过 ScreenPolicy 的应用级级别 + 商品浏览页识别（见 handleWindow）。
+            // 用户没在设置里显式打开的包已被上面的来源闸挡掉，这里只处理放行的来源。
             if (!TARGET_PKGS.contains(pkg) && !ScreenPolicy.known(pkg)) return;
             handleWindow(pkg);
         }

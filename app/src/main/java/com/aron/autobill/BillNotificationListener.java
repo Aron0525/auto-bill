@@ -79,6 +79,10 @@ public class BillNotificationListener extends NotificationListenerService {
         KeepAliveService.start(this);
         KeepAliveService.refresh(this);
 
+        // 焦点通知能力探测：放后台，不占监听回调的时间。
+        // 只探一次，结果缓存一天 —— 用户可能长期不开 App，只靠这里刷新缓存。
+        FocusProbe.probeOnceAsync(this);
+
         // 断线期间漏掉的通知：系统不会补发事件，但还挂在通知栏里的能捞回来。
         // 必须在 start/refresh 之后做 —— 恢复出来的账会让常驻通知的计数变化。
         recoverMissedNotifications();
@@ -173,6 +177,13 @@ public class BillNotificationListener extends NotificationListenerService {
 
         // 系统 UI 类：只聚合他人内容，永不作为交易来源
         if (isSystemUi(pkg)) return;
+
+        // ---- 来源准入：默认只听微信/支付宝，其余 App 没在设置里打开就直接丢 ----
+        // 放在解析之前，无关 App 的通知连去重/文本提取都不做，省 CPU 也少写日志。
+        if (!com.aron.autobill.core.SourcePolicy.enabled(
+                pkg, Prefs.listenOverride(this, pkg))) {
+            return;
+        }
 
         Notification n = sbn.getNotification();
         if (n == null) return;

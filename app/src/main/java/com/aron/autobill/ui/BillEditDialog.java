@@ -199,6 +199,13 @@ public class BillEditDialog {
         return null;
     }
 
+    /** 分 → 数字键盘可继续编辑的字符串（"1885"→"18.85"，"2000"→"20"） */
+    public static String fenToInput(long fen) {
+        if (fen % 100 == 0) return String.valueOf(fen / 100);
+        if (fen % 10 == 0) return (fen / 100) + "." + ((fen % 100) / 10);
+        return (fen / 100) + "." + String.format(Locale.CHINA, "%02d", fen % 100);
+    }
+
     private static String trimZeros(String s) {
         if (s == null) return "0";
         if (s.contains(".")) {

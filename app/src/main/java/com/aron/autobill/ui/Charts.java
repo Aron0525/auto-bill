@@ -18,9 +18,18 @@ public class Charts {
     public static class Segment {
         public final int color;
         public final float ratio;   // 0~1
+        /** 类别名（饼图扇区上标注） */
+        public final String label;
+        /** 金额文本（饼图扇区上标注，如 "¥188.50"） */
+        public final String amount;
         public Segment(int color, float ratio) {
+            this(color, ratio, null, null);
+        }
+        public Segment(int color, float ratio, String label, String amount) {
             this.color = color;
             this.ratio = ratio;
+            this.label = label;
+            this.amount = amount;
         }
     }
 
@@ -67,7 +76,7 @@ public class Charts {
         }
     }
 
-    /** 实心饼图（分类占比，扇区带百分比标注） */
+    /** 实心饼图（分类占比，扇区上标注类别 / 金额 / 百分比） */
     public static class PieView extends View {
         private List<Segment> segments;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -109,7 +118,6 @@ public class Charts {
             float start = -90f;
             float cx = rect.centerX(), cy = rect.centerY();
             float radius = size / 2;
-            text.setTextSize(Ui.dp(getContext(), 12));
             text.setTextAlign(Paint.Align.CENTER);
             text.setColor(labelColor);
 
@@ -118,18 +126,59 @@ public class Charts {
                 if (sweep <= 0) continue;
                 fill.setColor(s.color);
                 canvas.drawArc(rect, start, sweep, true, fill);
-                // 百分比标注（扇区足够大才画，避免重叠）
-                if (sweep > 24f) {
-                    double mid = Math.toRadians(start + sweep / 2);
-                    float lx = cx + (float) Math.cos(mid) * radius * 0.62f;
-                    float ly = cy + (float) Math.sin(mid) * radius * 0.62f;
-                    canvas.drawText(Math.round(s.ratio / total * 100) + "%",
-                            lx, ly + Ui.dp(getContext(), 4), text);
+                // 扇区颜色深浅不一，白字在琥珀/青/粉这类浅色上几乎看不清。
+                // 按相对亮度选黑或白，保证每一块的标注都读得出来。
+                text.setColor(contrastOn(s.color));
+
+                int pct = total > 0 ? Math.round(s.ratio / total * 100) : 0;
+                double mid = Math.toRadians(start + sweep / 2);
+                float lx = cx + (float) Math.cos(mid) * radius * 0.62f;
+                float ly = cy + (float) Math.sin(mid) * radius * 0.62f;
+
+                if (sweep >= 44f) {
+                    // 大扇区：类别 / 金额 / 百分比 三行
+                    float lineH = Ui.dp(getContext(), 13);
+                    text.setTextSize(Ui.dp(getContext(), 11));
+                    text.setFakeBoldText(true);
+                    if (s.label != null && !s.label.isEmpty()) {
+                        canvas.drawText(s.label, lx, ly - lineH, text);
+                    }
+                    text.setFakeBoldText(false);
+                    text.setTextSize(Ui.dp(getContext(), 10));
+                    if (s.amount != null && !s.amount.isEmpty()) {
+                        canvas.drawText(s.amount, lx, ly, text);
+                    }
+                    text.setTextSize(Ui.dp(getContext(), 11));
+                    text.setFakeBoldText(true);
+                    canvas.drawText(pct + "%", lx, ly + lineH, text);
+                    text.setFakeBoldText(false);
+                } else if (sweep > 18f) {
+                    // 中扇区：类别 + 百分比两行
+                    text.setTextSize(Ui.dp(getContext(), 10));
+                    if (s.label != null && !s.label.isEmpty()) {
+                        canvas.drawText(s.label, lx, ly - Ui.dp(getContext(), 6), text);
+                    }
+                    text.setTextSize(Ui.dp(getContext(), 11));
+                    canvas.drawText(pct + "%", lx, ly + Ui.dp(getContext(), 7), text);
+                } else if (sweep > 7f) {
+                    // 小扇区：只放百分比
+                    text.setTextSize(Ui.dp(getContext(), 9));
+                    canvas.drawText(pct + "%", lx, ly + Ui.dp(getContext(), 3), text);
                 }
+
                 // 扇区白色分隔
                 canvas.drawArc(rect, start, sweep, true, gap);
                 start += sweep;
             }
+        }
+
+        /** 在给定底色上用黑字还是白字。亮度取 Rec.601 加权，阈值 170 是浅色系的分界 */
+        static int contrastOn(int color) {
+            int r = (color >> 16) & 0xFF;
+            int g = (color >> 8) & 0xFF;
+            int b = color & 0xFF;
+            int lum = (r * 299 + g * 587 + b * 114) / 1000;
+            return lum > 170 ? 0xFF1A1A1A : 0xFFFFFFFF;
         }
     }
 
@@ -149,6 +198,7 @@ public class Charts {
         private int touchedIndex = -1;   // 当前选中点
         private int labelStep = 2;       // X 轴标签显示步长
         private float[] xs, ys;          // 各点屏幕坐标（点击命中和气泡定位用）
+        private boolean showValues;      // 是否在数据点上方标注金额
 
         public LineChartView(Context c) {
             super(c);
@@ -159,8 +209,13 @@ public class Charts {
             bubbleTextPaint.setColor(0xFFFFFFFF);
             bubbleTextPaint.setTextSize(Ui.dp(c, 11));
             bubbleTextPaint.setTextAlign(Paint.Align.CENTER);
+            valuePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            valuePaint.setTextSize(Ui.dp(c, 9));
+            valuePaint.setTextAlign(Paint.Align.CENTER);
+            valuePaint.setColor(lineColor);
             setClickable(true);
         }
+        private final Paint valuePaint;
 
         public void setData(float[] values, String[] labels, int touchedIndex) {
             setData(values, labels, touchedIndex, 2, null);
@@ -178,6 +233,12 @@ public class Charts {
             this.tips = tips;
             this.touchedIndex = touchedIndex;
             this.labelStep = Math.max(1, labelStep);
+            invalidate();
+        }
+
+        /** 是否在每个数据点上方标注金额（默认关，避免点密时糊成一片） */
+        public void setShowValues(boolean show) {
+            this.showValues = show;
             invalidate();
         }
 
@@ -301,6 +362,19 @@ public class Charts {
                 if (sel) {   // 选中点挖白心，更醒目
                     paint.setColor(0xFFFFFFFF);
                     canvas.drawCircle(xs[i], ys[i], Ui.dp(getContext(), 2.2f), paint);
+                }
+            }
+
+            // 每个点的金额标注：只标非零；密集时上下错行避免叠字
+            if (showValues) {
+                valuePaint.setColor(lineColor);
+                boolean dense = values.length > 16;
+                for (int i = 0; i < values.length; i++) {
+                    if (values[i] <= 0) continue;
+                    if (i == touchedIndex) continue;      // 选中点已有气泡，不重复
+                    float offset = Ui.dp(getContext(), 7)
+                            + (dense && (i % 2 == 1) ? Ui.dp(getContext(), 10) : 0);
+                    canvas.drawText(fmtYuan(values[i]), xs[i], ys[i] - offset, valuePaint);
                 }
             }
 

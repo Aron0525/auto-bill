@@ -40,3 +40,6 @@ keystore.properties
 *.db-journal
 node_modules/
 build-probe/
+
+# ---- WorkBuddy 工作区数据（AI 会话记录，不属于工程）----
+.workbuddy/

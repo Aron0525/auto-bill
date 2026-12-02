@@ -70,6 +70,10 @@ public class MainActivity extends AppCompatActivity {
     private int reportType = 1;
     /** 报表选中年份（默认当前年） */
     private int selectedYear = Calendar.getInstance().get(Calendar.YEAR);
+    /** 月报选中月份（0~11，默认当前月） */
+    private int selectedMonth = Calendar.getInstance().get(Calendar.MONTH);
+    /** 周报选中周的周一 00:00（默认本周） */
+    private long selectedWeekMonday = weekStart();
 
     /** 监听自愈：是否已排了一次延迟复检，避免每次 onResume 叠一堆任务 */
     private boolean healCheckScheduled;
@@ -616,20 +620,23 @@ public class MainActivity extends AppCompatActivity {
         }
         contentReport.addView(tabs);
 
-        // 年份 + 支出/收入切换
+        // 时间筛选 + 支出/收入切换
+        // 年报选年份、月报选月份、周报选第几周 —— 三类都点同一个按钮，文案随 tab 变
         LinearLayout selRow = new LinearLayout(this);
         selRow.setOrientation(LinearLayout.HORIZONTAL);
         selRow.setGravity(Gravity.CENTER_VERTICAL);
         selRow.setPadding(dp(18), dp(4), dp(18), dp(8));
-        TextView year = new TextView(this);
-        year.setText(selectedYear + "年 ▼");
-        year.setTextSize(15);
-        year.setTypeface(null, Typeface.BOLD);
-        year.setTextColor(col(R.color.ink));
-        year.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { chooseYear(year); }
+        TextView period = new TextView(this);
+        period.setText(periodLabel());
+        period.setTextSize(15);
+        period.setTypeface(null, Typeface.BOLD);
+        period.setTextColor(col(R.color.primary));
+        period.setBackground(Ui.round(this, col(R.color.primary_container), 8));
+        period.setPadding(dp(10), dp(5), dp(10), dp(5));
+        period.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { choosePeriod(period); }
         });
-        selRow.addView(year, new LinearLayout.LayoutParams(0,
+        selRow.addView(period, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         LinearLayout toggle = new LinearLayout(this);
@@ -663,14 +670,15 @@ public class MainActivity extends AppCompatActivity {
         int bucketCount;
         String[] labels;
         if (reportTab == 0) {
-            from = weekStart(); to = now() + 60_000L;
+            from = selectedWeekMonday;
+            to = selectedWeekMonday + 7L * 86400000L - 1;
             prevFrom = from - 7L * 86400000L; prevTo = from - 1;
-            rangeName = "本周"; avgLabel = "日均";
+            rangeName = weekRangeName(selectedWeekMonday); avgLabel = "日均";
             bucket = 0; bucketCount = 7;
             labels = new String[]{"一", "二", "三", "四", "五", "六", "日"};
         } else if (reportTab == 1) {
-            from = yearMonthStart(selectedYear);
-            to = monthEndOf(selectedYear);
+            from = monthStartOf(selectedYear, selectedMonth);
+            to = monthEndOf(selectedYear, selectedMonth);
             prevTo = from - 1;
             Calendar pc = Calendar.getInstance();
             pc.setTimeInMillis(prevTo);
@@ -680,10 +688,10 @@ public class MainActivity extends AppCompatActivity {
             pc.set(Calendar.SECOND, 0);
             pc.set(Calendar.MILLISECOND, 0);
             prevFrom = pc.getTimeInMillis();
-            rangeName = selectedYear + "年本月"; avgLabel = "日均";
+            rangeName = selectedYear + "年" + (selectedMonth + 1) + "月"; avgLabel = "日均";
             bucket = 0;
             Calendar dc = Calendar.getInstance();
-            dc.setTimeInMillis(to);
+            dc.setTimeInMillis(from);
             bucketCount = dc.getActualMaximum(Calendar.DAY_OF_MONTH);
             labels = new String[bucketCount];
             for (int i = 0; i < bucketCount; i++) labels[i] = String.valueOf(i + 1);
@@ -703,10 +711,13 @@ public class MainActivity extends AppCompatActivity {
         long total = reportType == 1 ? sums[0] : sums[1];
         long prevTotal = reportType == 1 ? prevSums[0] : prevSums[1];
         long balance = sums[1] - sums[0];      // 收入 - 支出
-        // 均值：周报/月报按已过天数；年报按已过月数（历史年份按整年 12 月）
+        // 均值：周报/月报按「已过天数」，历史周/月按整段天数；年报按已过月数
         long passedUnits;
         if (bucket == 0) {
-            passedUnits = Math.max(1, (Math.min(now(), to) - from) / 86400000L + 1);
+            // 选中的区间还没走完（含今天）就按已过天数，否则按整段（7 天 / 当月天数）
+            long elapsed = (Math.min(now(), to) - from) / 86400000L + 1;
+            long full = to / 86400000L - from / 86400000L + 1;
+            passedUnits = Math.max(1, Math.min(elapsed, full));
         } else {
             passedUnits = selectedYear == Calendar.getInstance().get(Calendar.YEAR)
                     ? Calendar.getInstance().get(Calendar.MONTH) + 1 : 12;
@@ -777,15 +788,15 @@ public class MainActivity extends AppCompatActivity {
         }
         int hi = -1;
         if (bucket == 0) {
-            Calendar today = Calendar.getInstance();
             long todayStart = dayStart();
-            if (today.getTimeInMillis() >= from && today.getTimeInMillis() <= to) {
-                hi = (int) ((dayStart() - from) / 86400000L);
+            if (todayStart >= from && todayStart <= to) {
+                hi = (int) ((todayStart - from) / 86400000L);
             }
         } else if (selectedYear == Calendar.getInstance().get(Calendar.YEAR)) {
             hi = Calendar.getInstance().get(Calendar.MONTH);
         }
         line.setData(values, labels, hi, bucket == 0 ? (bucketCount > 10 ? 5 : 1) : 2, tips);
+        line.setShowValues(true);
         trendInner.addView(line, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // 分类构成
@@ -810,7 +821,9 @@ public class MainActivity extends AppCompatActivity {
             List<Charts.Segment> segs = new ArrayList<>();
             for (String[] s : stats) {
                 long fen = Long.parseLong(s[1]);
-                segs.add(new Charts.Segment(Category.colorOf(s[0]), total > 0 ? fen * 1f / total : 0));
+                segs.add(new Charts.Segment(Category.colorOf(s[0]),
+                        total > 0 ? fen * 1f / total : 0,
+                        s[0], "¥" + fmt(fen)));
             }
             pie.setSegments(segs);
             catInner.addView(pie, new LinearLayout.LayoutParams(
@@ -1099,8 +1112,22 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** 顶部时间筛选按钮的文案：年报=年，月报=年+月，周报=该周区间 */
+    private String periodLabel() {
+        if (reportTab == 0) return weekRangeName(selectedWeekMonday);
+        if (reportTab == 1) return selectedYear + "年" + (selectedMonth + 1) + "月 ▾";
+        return selectedYear + "年 ▾";
+    }
+
+    /** 点时间筛选按钮：按 tab 弹不同的选择器 */
+    private void choosePeriod(final TextView view) {
+        if (reportTab == 0) chooseWeek(view);
+        else if (reportTab == 1) chooseMonth(view);
+        else chooseYear(view);
+    }
+
     /** 年份选择弹窗：从最早账单年份到当前年（新→旧） */
-    private void chooseYear(TextView yearView) {
+    private void chooseYear(final TextView view) {
         long minTs = store.earliestTs();
         int curYear = Calendar.getInstance().get(Calendar.YEAR);
         int minYear = curYear;
@@ -1120,11 +1147,111 @@ public class MainActivity extends AppCompatActivity {
                 .setItems(names.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         selectedYear = years.get(which);
-                        yearView.setText(selectedYear + "年 ▼");
+                        view.setText(periodLabel());
                         reloadReport();
                     }
                 })
                 .show();
+    }
+
+    /**
+     * 月份选择：从本月往前列到最早账单所在月，新→旧。
+     *
+     * <p>为什么不在月报里复用年报的年份：用户在月报点「选月份」，
+     * 期望的是「哪年哪月」这件事一次选完。让他先切到年报改年份再切回来，
+     * 是把自己的数据结构暴露成了操作步骤。
+     */
+    private void chooseMonth(final TextView view) {
+        Calendar cur = Calendar.getInstance();
+        int curY = cur.get(Calendar.YEAR);
+        int curM = cur.get(Calendar.MONTH);
+        int minY = curY, minM = curM;
+        long minTs = store.earliestTs();
+        if (minTs != Long.MAX_VALUE) {
+            Calendar c = Calendar.getInstance();
+            c.setTimeInMillis(minTs);
+            int y = c.get(Calendar.YEAR), m = c.get(Calendar.MONTH);
+            if (y < curY || (y == curY && m < curM)) { minY = y; minM = m; }
+        }
+
+        final java.util.List<String> names = new ArrayList<>();
+        final java.util.List<int[]> ym = new ArrayList<>();
+        int y = curY, m = curM;
+        // 上限 36 个月：账本记了很多年时，列表拉成几百项反而难选
+        for (int guard = 0; guard < 36; guard++) {
+            names.add(y + "年" + (m + 1) + "月");
+            ym.add(new int[]{y, m});
+            if (y == minY && m == minM) break;
+            if (--m < 0) { m = 11; y--; }
+        }
+
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("选择月份")
+                .setItems(names.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        selectedYear = ym.get(which)[0];
+                        selectedMonth = ym.get(which)[1];
+                        view.setText(periodLabel());
+                        reloadReport();
+                    }
+                })
+                .show();
+    }
+
+    /** 周选择：从最早账单所在周到本周，新→旧，最多 60 周 */
+    private void chooseWeek(final TextView view) {
+        long minTs = store.earliestTs();
+        long monday = weekStart();                    // 本周一
+        long floor = monday - 59L * 7 * 86400000L;    // 最多往前 59 周
+        if (minTs != Long.MAX_VALUE && minTs > floor) {
+            floor = mondayOf(minTs);
+        }
+        final java.util.List<Long> weeks = new ArrayList<>();
+        java.util.List<String> names = new ArrayList<>();
+        for (long w = monday; w >= floor; w -= 7L * 86400000L) {
+            weeks.add(w);
+            names.add(weekRangeName(w));
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("选择周（共 " + weeks.size() + " 周）")
+                .setItems(names.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        selectedWeekMonday = weeks.get(which);
+                        view.setText(periodLabel());
+                        reloadReport();
+                    }
+                })
+                .show();
+    }
+
+    /**
+     * 周区间文案：第 49 周 · 11.25 - 12.01。
+     *
+     * <p>带周号是因为用户说的就是「选第几周」，只给日期区间他得自己换算。
+     * 周号按 ISO 规则（周一起、首周至少 4 天），跟日历 App 显示的一致。
+     */
+    private String weekRangeName(long weekMonday) {
+        Calendar cal = Calendar.getInstance(Locale.CHINA);
+        cal.setFirstDayOfWeek(Calendar.MONDAY);
+        cal.setMinimalDaysInFirstWeek(4);
+        cal.setTimeInMillis(weekMonday);
+        int week = cal.get(Calendar.WEEK_OF_YEAR);
+        SimpleDateFormat f = new SimpleDateFormat("MM.dd", Locale.CHINA);
+        return "第" + week + "周 " + f.format(new Date(weekMonday))
+                + "-" + f.format(new Date(weekMonday + 6L * 86400000L));
+    }
+
+    /** 某时间所在周的周一 00:00 */
+    private long mondayOf(long ts) {
+        Calendar cal = Calendar.getInstance(Locale.CHINA);
+        cal.setFirstDayOfWeek(Calendar.MONDAY);
+        cal.setTimeInMillis(ts);
+        cal.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY);
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        return cal.getTimeInMillis();
     }
 
     private long yearStartOf(int y) {
@@ -1141,18 +1268,17 @@ public class MainActivity extends AppCompatActivity {
         return cal.getTimeInMillis();
     }
 
-    /** 选中年份的「当前月」起始（月报场景：年份可选，月份跟随今天） */
-    private long yearMonthStart(int y) {
-        Calendar cal = Calendar.getInstance();
-        int m = cal.get(Calendar.MONTH);
+    /** 指定年月的月初 00:00 */
+    private long monthStartOf(int y, int m) {
+        Calendar cal = Calendar.getInstance(Locale.CHINA);
         cal.clear();
         cal.set(y, m, 1, 0, 0, 0);
         return cal.getTimeInMillis();
     }
 
-    private long monthEndOf(int y) {
-        Calendar cal = Calendar.getInstance();
-        int m = cal.get(Calendar.MONTH);
+    /** 指定年月的月末 23:59:59.999 */
+    private long monthEndOf(int y, int m) {
+        Calendar cal = Calendar.getInstance(Locale.CHINA);
         cal.clear();
         cal.set(y, m, 1, 0, 0, 0);
         cal.add(Calendar.MONTH, 1);
@@ -1173,13 +1299,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private long weekStart() {
-        Calendar cal = Calendar.getInstance();
-        cal.set(Calendar.DAY_OF_WEEK, Calendar.MONDAY);
-        cal.set(Calendar.HOUR_OF_DAY, 0);
-        cal.set(Calendar.MINUTE, 0);
-        cal.set(Calendar.SECOND, 0);
-        cal.set(Calendar.MILLISECOND, 0);
-        return cal.getTimeInMillis();
+        return mondayOf(System.currentTimeMillis());
     }
 
     private long monthStart() {

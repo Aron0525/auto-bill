@@ -2,6 +2,7 @@ package com.aron.autobill.ui;
 
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.LayoutInflater;
@@ -98,11 +99,17 @@ public class BillDetailDialog {
                 dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         dialog.dismiss();
-                        new BillEditDialog(ctx, store, billId, new BillEditDialog.OnSaved() {
-                            @Override public void onSaved() {
-                                if (callback != null) callback.onChanged();
-                            }
-                        }).show();
+                        // 编辑走「记一笔」同款全屏页，复用数字键盘 + 分类网格 + 可点日期
+                        Intent it = new Intent(ctx, com.aron.autobill.AddBillActivity.class);
+                        it.putExtra(com.aron.autobill.AddBillActivity.EXTRA_BILL_ID, billId);
+                        // 调用方通常传 Activity，直接走；万一是 Application 级 Context
+                        // （比如从服务里弹详情），没有任务栈就必须补 NEW_TASK，否则直接崩
+                        if (ctx instanceof android.app.Activity) {
+                            ((android.app.Activity) ctx).startActivity(it);
+                        } else {
+                            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            ctx.startActivity(it);
+                        }
                     }
                 });
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {

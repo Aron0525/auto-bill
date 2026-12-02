@@ -79,10 +79,24 @@ public class SettingsActivity extends AppCompatActivity {
             }
         });
 
+        // ---- 消息来源：默认只听微信/支付宝 ----
+        findViewById(R.id.card_sources).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(SettingsActivity.this, SourceAppsActivity.class));
+            }
+        });
+
         // ---- 应用读屏权限 ----
         findViewById(R.id.card_apps).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 startActivity(new Intent(SettingsActivity.this, AppScreenActivity.class));
+            }
+        });
+
+        // ---- 焦点通知 / 超级岛 ----
+        findViewById(R.id.card_focus).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                showFocusSheet();
             }
         });
 
@@ -330,8 +344,92 @@ public class SettingsActivity extends AppCompatActivity {
                 a11yRunning ? R.color.income : R.color.expense));
         refreshPendingBadge();
         refreshNotifAccess();
+        refreshSourcesHint();
         refreshAppsHint();
         refreshBackground();
+        refreshFocusHint();
+    }
+
+    /** 焦点通知状态一行摘要。文案由 FocusProbe.diagnose 统一给，这里只管显示。 */
+    private void refreshFocusHint() {
+        TextView tv = findViewById(R.id.tv_focus_hint);
+        if (tv == null) return;
+        tv.setText(FocusProbe.diagnose(this));
+    }
+
+    /**
+     * 焦点通知详情与操作。
+     *
+     * <p>为什么要把「系统没有这个能力」「有系统能力但没给本应用授权」分开讲清楚：
+     * 用户看到「已记账」通知没变成焦点通知，第一反应是 App 有 bug。实际大概率是
+     * 小米开放平台侧还没给这个应用开通超级岛服务，那一步只能账号本人去申请，
+     * 代码里没有任何办法绕过（系统会打 onAuthFailed，errorCode -300）。
+     * 与其含糊，不如把话说明白，让用户知道该去哪儿办。
+     */
+    private void showFocusSheet() {
+        boolean on = Prefs.focusIslandEnabled(this);
+        int p = FocusProbe.protocol(this);
+        String msg = FocusProbe.diagnose(this)
+                + "\n\n焦点通知开关：" + (on ? "已开启" : "已关闭")
+                + "\n系统协议版本：" + (p <= 0 ? "无" : String.valueOf(p))
+                + (p >= 3 ? "（支持超级岛）" : p >= 1 ? "（仅通知卡片）" : "");
+
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("焦点通知")
+                .setMessage(msg)
+                .setPositiveButton("重新检测", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        com.aron.autobill.core.Prefs.setFocusProbeAt(
+                                SettingsActivity.this, 0L);
+                        Toast.makeText(SettingsActivity.this, "正在检测…", Toast.LENGTH_SHORT).show();
+                        FocusProbe.probeAsync(SettingsActivity.this,
+                                new FocusProbe.OnProbed() {
+                                    @Override public void onProbed(boolean canShow) {
+                                        refreshFocusHint();
+                                        Toast.makeText(SettingsActivity.this,
+                                                canShow ? "已获得焦点通知资格" : "系统未授权焦点通知",
+                                                Toast.LENGTH_SHORT).show();
+                                    }
+                                });
+                    }
+                })
+                .setNeutralButton("如何开通", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        showFocusGuide();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 开通路径说明（纯文字，不引导去网页 —— 那需要注册企业开发者，得他自己判断） */
+    private void showFocusGuide() {
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("怎么才能上岛")
+                .setMessage("这一步只能你本人办，代码绕不过去：\n\n"
+                        + "1. 打开 dev.mi.com 小米开放平台，注册企业开发者\n"
+                        + "2. 创建应用，上传本 APK 的包名与两套签名（debug / release）\n"
+                        + "3. 开放服务里启用「小米超级岛」，提交场景预审与正式方案\n"
+                        + "4. 本地联调可在「设备白名单管理」按 OAID 添加自己的手机（30 天）\n\n"
+                        + "通过之后回到这里点「重新检测」，会自动切换成焦点通知，"
+                        + "不用改代码也不用更新版本。\n\n"
+                        + "在此之前，记账提醒照常用普通横幅 —— 只是不带岛。")
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    /** 消息来源摘要：让用户一眼看到当前监听几个 App */
+    private void refreshSourcesHint() {
+        TextView tv = findViewById(R.id.tv_sources_hint);
+        if (tv == null) return;
+        int on = 0;
+        for (String p : com.aron.autobill.core.SourcePolicy.knownPackages()) {
+            if (com.aron.autobill.core.SourcePolicy.enabled(
+                    p, Prefs.listenOverride(this, p))) on++;
+        }
+        int custom = Prefs.customListenCount(this);
+        tv.setText("当前监听 " + on + " 个来源（默认微信/支付宝）"
+                + (custom > 0 ? " · " + custom + " 项自定义" : ""));
     }
 
     /** 应用读屏权限摘要：让用户一眼看到当前有多少 App 被限制 */

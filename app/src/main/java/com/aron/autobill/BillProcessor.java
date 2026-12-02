@@ -252,6 +252,8 @@ public final class BillProcessor {
 
     /** 入账成功横幅（仿微信收款到账） */
     private static void showBillNotification(Context ctx, Bill bill, String category, boolean pending) {
+        // 尊重设置页的「记账顶部提醒」开关 —— 旧版这里漏判，关了开关照样弹。
+        if (!com.aron.autobill.core.Prefs.notifyEnabled(ctx)) return;
         try {
             android.app.NotificationManager nm =
                     (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -283,8 +285,35 @@ public final class BillProcessor {
                     .setPriority(android.app.Notification.PRIORITY_HIGH)
                     .setVisibility(android.app.Notification.VISIBILITY_PUBLIC)
                     .setContentIntent(pi)
-                    .setAutoCancel(true);
-            nm.notify(Ensure.BILL_ID, b.build());
+                    .setAutoCancel(true)
+                    // 横幅不堆积：几秒后自动收起，否则通知栏攒一堆已记账条目
+                    .setTimeoutAfter(8000);
+
+            // 「有时弹有时不弹」的根因：旧版所有账单都用固定 ID 1001，
+            // 第二笔通知会覆盖第一笔，MIUI 把覆盖当成「更新已有通知」而不再弹横幅。
+            // 改成每笔一个独立 ID（用账单 id 派生），每笔都是新通知，横幅才稳定弹出。
+            // 与常驻通知(1000)、待确认(1002)、待补全(1003)错开，用 2000+ 段。
+            // 取模 20 万而不是 2048：个人记账一天几笔，2048 不到两年就绕回一圈，
+            // 绕回之后又变回「覆盖同一条」的老问题。
+            int nid = 2000 + (int) (bill.id % 200000);
+
+            android.app.Notification n = b.build();
+            // 小米焦点通知：只有系统确认本应用有上岛资格时才塞参数。
+            // 没在小米开放平台开通「小米超级岛」的机器上，塞了也只会被
+            // FocusPlugin 鉴权拒绝（-300）后降级，反而多一次跨进程开销。
+            if (FocusProbe.usable(ctx)) {
+                String accent = null;
+                try {
+                    accent = String.format("#%06X", 0xFFFFFF & Category.colorOf(category));
+                } catch (Throwable ignored) {
+                }
+                String focusJson = com.aron.autobill.core.FocusIsland.buildEvent(
+                        title, body, amount, category, accent);
+                if (focusJson != null) {
+                    n.extras.putString(com.aron.autobill.core.FocusIsland.EXTRA_PARAM, focusJson);
+                }
+            }
+            nm.notify(nid, n);
         } catch (Throwable t) {
             Log.w(TAG, "记账通知失败: " + t);
         }
