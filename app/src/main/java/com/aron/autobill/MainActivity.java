@@ -216,18 +216,36 @@ public class MainActivity extends AppCompatActivity {
             try {
                 android.app.NotificationManager nm =
                         (android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
-                android.app.Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                        ? new android.app.Notification.Builder(c, "autobill_bill")
-                        : new android.app.Notification.Builder(c).setPriority(
-                                android.app.Notification.PRIORITY_HIGH);
-                b.setSmallIcon(R.drawable.ic_notify_bill)
-                        .setContentTitle("支出 ¥36.50")
-                        .setContentText("华莱士 · 餐饮")
+                if (nm == null) return;
+                // 必须走现行渠道：Ensure.channel 会删掉旧的 autobill_bill，
+                // 旧版这里直接用已删除的渠道 ID，Android 8+ 静默丢弃，一条都弹不出。
+                Ensure.channel(c, nm);
+                String title = "已记账 · 支出 ¥36.50";
+                String body = "华莱士 · 餐饮";
+                android.app.Notification.Builder b = Ensure.builder(c)
+                        .setSmallIcon(R.drawable.ic_notify_bill)
+                        .setContentTitle(title)
+                        .setContentText(body)
                         .setSubText("支出")
                         .setColor(0xFFE74C3C)
                         .setStyle(new android.app.Notification.BigTextStyle()
                                 .bigText("华莱士 · 餐饮\n条目：香辣鸡腿堡\n来源：微信支付 · 12:30\n识别度 100% · 已记入账本"))
+                        .setCategory(android.app.Notification.CATEGORY_MESSAGE)
+                        .setPriority(android.app.Notification.PRIORITY_HIGH)
                         .setAutoCancel(true);
+                // 与真实记账同款全屏意图：诊断「弹不弹」时必须用同一条链路，
+                // 挂普通通知只能证明通知链路活着，证明不了弹窗链路活着
+                if (Build.VERSION.SDK_INT >= 34 ? nm.canUseFullScreenIntent() : true) {
+                    Intent full = new Intent(c, BannerActivity.class);
+                    full.putExtra(BannerActivity.EXTRA_TITLE, title);
+                    full.putExtra(BannerActivity.EXTRA_BODY, "香辣鸡腿堡 · 微信支付");
+                    full.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    android.app.PendingIntent fpi = android.app.PendingIntent.getActivity(
+                            c, 999999, full,
+                            android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                                    | android.app.PendingIntent.FLAG_IMMUTABLE);
+                    b.setFullScreenIntent(fpi, true);
+                }
                 nm.notify(9999, b.build());
             } catch (Throwable t) {
                 android.util.Log.w("MainActivity", "测试通知失败: " + t);

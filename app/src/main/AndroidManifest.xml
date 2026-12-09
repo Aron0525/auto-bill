@@ -20,6 +20,10 @@
     <!-- 开机自启：重启后把保活服务拉回来，否则会静默失效 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- 全屏横幅：MIUI 普通横幅受「悬浮通知+悬浮窗」授权链限制，
+         全屏意图是系统级强横幅，微信收款弹窗走的同一条通道 -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
     <!-- 更新服务器可能是局域网 http（自建），本应用没有其他联网行为，放行明文 -->
     <application
         android:allowBackup="false"
@@ -43,6 +47,18 @@
             android:exported="false"
             android:theme="@style/Theme.AutoBill"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 记账全屏横幅：透明页，中央浮金额卡片，2.6 秒自动消失。
+             noHistory + excludeFromRecents：横幅不该出现在任务列表里；
+             taskAffinity 留空：从熄屏拉起时不并入主任务。 -->
+        <activity
+            android:name=".BannerActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <!-- 待确认队列：机器拿不准的交易摆给用户看，不再静默丢弃 -->
         <activity

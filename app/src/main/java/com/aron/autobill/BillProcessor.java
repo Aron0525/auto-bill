@@ -2,6 +2,7 @@ package com.aron.autobill;
 
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.util.Log;
 
 import com.aron.autobill.core.BillStore;
@@ -288,6 +289,32 @@ public final class BillProcessor {
                     .setAutoCancel(true)
                     // 横幅不堆积：几秒后自动收起，否则通知栏攒一堆已记账条目
                     .setTimeoutAfter(8000);
+
+            // ---- 全屏意图：MIUI 上普通横幅的强兜底 ----
+            // MIUI 对普通横幅有自己的授权链（渠道重要性 + 悬浮通知 + 悬浮窗权限），
+            // 少一环就只闪图标不弹卡，而且 App 侧查不到也改不了。
+            // full-screen intent 是系统级通道：亮屏时系统把它当横幅强弹，
+            // 熄屏时直接拉起 BannerActivity 亮屏显示。没有全屏通知权限的
+            // 系统（API 34+ 可查）就不挂，避免白白搭一条死链路。
+            boolean fsiAllowed;
+            if (Build.VERSION.SDK_INT >= 34) {
+                fsiAllowed = nm.canUseFullScreenIntent();
+            } else {
+                fsiAllowed = true;   // API 33 及以下随安装授予
+            }
+            if (fsiAllowed) {
+                Intent full = new Intent(ctx, BannerActivity.class);
+                full.putExtra(BannerActivity.EXTRA_TITLE, title);
+                full.putExtra(BannerActivity.EXTRA_BODY, body);
+                full.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                android.app.PendingIntent fpi = android.app.PendingIntent.getActivity(
+                        // requestCode 与内容意图错开：同一 PendingIntent 槽位
+                        // 后挂的会顶掉先挂的，两个入口就只剩一个能点
+                        ctx, (int) (bill.id % 200000) + 300000, full,
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                                | android.app.PendingIntent.FLAG_IMMUTABLE);
+                b.setFullScreenIntent(fpi, true);
+            }
 
             // 「有时弹有时不弹」的根因：旧版所有账单都用固定 ID 1001，
             // 第二笔通知会覆盖第一笔，MIUI 把覆盖当成「更新已有通知」而不再弹横幅。

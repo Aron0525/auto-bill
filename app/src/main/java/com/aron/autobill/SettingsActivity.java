@@ -1,6 +1,8 @@
 package com.aron.autobill;
 
 import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
@@ -348,6 +350,7 @@ public class SettingsActivity extends AppCompatActivity {
         refreshAppsHint();
         refreshBackground();
         refreshFocusHint();
+        refreshBannerHint();
     }
 
     /** 焦点通知状态一行摘要。文案由 FocusProbe.diagnose 统一给，这里只管显示。 */
@@ -416,6 +419,134 @@ public class SettingsActivity extends AppCompatActivity {
                         + "在此之前，记账提醒照常用普通横幅 —— 只是不带岛。")
                 .setPositiveButton("知道了", null)
                 .show();
+    }
+
+    // ==================== 记账弹窗诊断 ====================
+
+    /**
+     * 弹窗能不能弹，MIUI 上是三道闸，App 侧能查的逐项查：
+     * <ol>
+     *   <li>渠道重要性（once created 就冻结，用户可能手动改成了静默）</li>
+     *   <li>悬浮窗权限（MIUI 把它当横幅的前置，缺了只闪图标）</li>
+     *   <li>全屏通知授权（Android 14+ 可查，缺了 full-screen intent 降级为普通横幅）</li>
+     * </ol>
+     * MIUI 的「悬浮通知」「后台弹出界面」两个开关没有公开 API，只能在文字里指路。
+     */
+    private void refreshBannerHint() {
+        TextView tv = findViewById(R.id.tv_banner_hint);
+        if (tv == null) return;
+        java.util.List<String> missing = bannerProblems();
+        if (missing.isEmpty()) {
+            tv.setText("全屏横幅已就绪，记账会弹卡提示");
+        } else {
+            StringBuilder sb = new StringBuilder("弹窗可能不显示，缺：");
+            for (int i = 0; i < missing.size(); i++) {
+                if (i > 0) sb.append("、");
+                sb.append(missing.get(i));
+            }
+            tv.setText(sb);
+        }
+    }
+
+    private java.util.List<String> bannerProblems() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            android.app.NotificationManager nm = (android.app.NotificationManager)
+                    getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.NotificationChannel ch =
+                        nm.getNotificationChannel(Ensure.CHANNEL_BILL);
+                if (ch == null || ch.getImportance() < android.app.NotificationManager.IMPORTANCE_HIGH) {
+                    out.add("通知渠道重要性");
+                }
+            }
+            if (!Settings.canDrawOverlays(this)) {
+                out.add("悬浮窗权限");
+            }
+            if (Build.VERSION.SDK_INT >= 34 && nm != null && !nm.canUseFullScreenIntent()) {
+                out.add("全屏通知授权");
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    private void showBannerSheet() {
+        java.util.List<String> missing = bannerProblems();
+        StringBuilder msg = new StringBuilder();
+        if (missing.isEmpty()) {
+            msg.append("三项检查都过了，记账时会弹全屏横幅卡片。\n\n");
+        } else {
+            msg.append("发现未授权项：\n");
+            for (String m : missing) msg.append("· ").append(m).append("\n");
+            msg.append("\n点「去授权」逐项处理。\n\n");
+        }
+        msg.append("另外两项 MIUI 专属开关没有公开接口，只能你在系统设置里看：\n")
+           .append("· 通知设置里的「悬浮通知」（通知管理 → 自动记账）\n")
+           .append("· 应用信息里的「后台弹出界面」\n\n")
+           .append("这两项任一关着，横幅都可能只闪图标不弹卡。")
+           .append("开好后点下面的「发测试弹窗」当场验证。");
+
+        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                .setTitle("记账弹窗诊断")
+                .setMessage(msg.toString())
+                .setPositiveButton(missing.isEmpty() ? "发测试弹窗" : "去授权",
+                        new android.content.DialogInterface.OnClickListener() {
+                            @Override public void onClick(android.content.DialogInterface d, int which) {
+                                if (missing.isEmpty()) {
+                                    sendTestBanner();
+                                } else {
+                                    grantNextBannerPermission(missing);
+                                }
+                            }
+                        });
+        if (!missing.isEmpty()) {
+            b.setNeutralButton("发测试弹窗", new android.content.DialogInterface.OnClickListener() {
+                @Override public void onClick(android.content.DialogInterface d, int which) {
+                    sendTestBanner();
+                }
+            });
+        }
+        b.setNegativeButton("关闭", null).show();
+    }
+
+    /** 按问题清单逐个跳授权页：悬浮窗 → 全屏通知 → 渠道（系统通知设置） */
+    private void grantNextBannerPermission(java.util.List<String> missing) {
+        try {
+            if (missing.contains("悬浮窗权限")) {
+                Intent it = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(it);
+                return;
+            }
+            if (missing.contains("全屏通知授权") && Build.VERSION.SDK_INT >= 34) {
+                try {
+                    startActivity(new Intent(
+                            "android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT",
+                            Uri.parse("package:" + getPackageName())));
+                    return;
+                } catch (Throwable fallback) {
+                    Intent it = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    it.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    startActivity(it);
+                    return;
+                }
+            }
+            // 剩下的只有渠道重要性：跳本应用通知设置，让用户把「记账提醒」调回重要
+            Intent it = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            it.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            startActivity(it);
+        } catch (Throwable t) {
+            Toast.makeText(this, "跳转失败，请手动到系统设置里开", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 发一条演示记账弹窗（走真实链路：同一渠道、同一全屏意图） */
+    private void sendTestBanner() {
+        Intent it = new Intent("com.aron.autobill.TEST_NOTIFY");
+        it.setPackage(getPackageName());
+        sendBroadcast(it);
+        Toast.makeText(this, "已发送，看屏幕顶部", Toast.LENGTH_SHORT).show();
     }
 
     /** 消息来源摘要：让用户一眼看到当前监听几个 App */
