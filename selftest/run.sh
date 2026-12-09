@@ -63,6 +63,7 @@ com.aron.autobill.selftest.VisualSortSelftest
 com.aron.autobill.selftest.ScreenPolicySelftest
 com.aron.autobill.selftest.SourcePolicySelftest
 com.aron.autobill.selftest.FocusIslandSelftest
+com.aron.autobill.selftest.DedupSelftest
 "
 
 FILTER="${1:-}"

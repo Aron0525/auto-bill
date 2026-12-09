@@ -17,11 +17,12 @@ import java.util.List;
  * v3：新增 category 分类列
  * v4：新增 note 条目、confidence 置信度
  * v5：新增 pending 待确认标记（置信度 50~79 入账但需用户复核）
+ * v6：dedup 去重键追加交易日桶（修微信同额重复支付被吞）
  */
 public class BillStore extends SQLiteOpenHelper {
 
     private static final String DB = "autobill.db";
-    private static final int VER = 5;
+    private static final int VER = 6;
 
     public BillStore(Context ctx) {
         super(ctx, DB, null, VER);
@@ -86,6 +87,17 @@ public class BillStore extends SQLiteOpenHelper {
         if (oldVersion < 2) {
             db.execSQL("DROP TABLE IF EXISTS bills");
             onCreate(db);
+        }
+        // v6：dedup 键追加了交易日桶（Bill.dedupKey 同步改了格式）。
+        // 老记录的键必须原地补桶，否则升级当天断线补捞旧通知时，
+        // 新键与旧键不相等，已入过账的交易会再记一遍。
+        // 键值是纯文本追加，不涉及表结构，无需重建。
+        if (oldVersion < 6) {
+            try {
+                db.execSQL("UPDATE bills SET dedup = dedup || '|' || (ts / 86400000)");
+            } catch (Exception e) {
+                android.util.Log.w("BillStore", "dedup 键补时间桶失败（可忽略，仅影响旧数据去重）: " + e);
+            }
         }
     }
 

@@ -50,13 +50,16 @@ public class BillNotificationListener extends NotificationListenerService {
      * 断线续捞的时间窗。
      *
      * 服务被杀期间收到的通知不会补发，但**还挂在通知栏里**的可以靠
-     * getActiveNotifications() 捞回来。窗口取 30 分钟：
-     *   · 太长 —— 会把用户翻旧账时还挂在栏里的陈旧通知当新交易
-     *   · 太短 —— 重启手机、跨过一次充电后仍在栏里的支付通知就漏了
-     * 重复捞到也不会重复入账：Bill.dedupKey 只由「方向+金额+原文」决定，
-     * 不含时间，同一段原文第二次进库会被 UNIQUE 直接吞掉。
+     * getActiveNotifications() 捞回来。窗口取 6 小时：
+     *   · 旧值 30 分钟太短 —— 微信支付凭证会一直挂在通知栏直到用户清除，
+     *     MIUI 回收进程两三个小时后重连，还挂着的支付通知就白白放弃了，
+     *     用户那边正是「付了钱但没记账」。
+     *   · 太长（如 24h）—— 用户主动清栏的概率随时间上升，且翻昨天的
+     *     营销通知也会被捞进来空跑一遍。
+     * 重复捞到也不会重复入账：Bill.dedupKey 含交易日桶，同一段原文
+     * 当天第二次进库会被 UNIQUE 直接吞掉。
      */
-    private static final long RECOVER_WINDOW_MS = 30 * 60 * 1000L;
+    private static final long RECOVER_WINDOW_MS = 6 * 60 * 60 * 1000L;
 
     private BillStore store;
     private com.aron.autobill.core.BillParser parser;
@@ -188,9 +191,26 @@ public class BillNotificationListener extends NotificationListenerService {
         Notification n = sbn.getNotification();
         if (n == null) return;
 
-        // ---- 第一道闸：通知身份 + 时间戳 ----
-        // 同一条通知会因更新进度、点亮屏幕、展开等原因反复投递
-        String key = pkg + ":" + sbn.getId() + ":" + n.when;
+        // ---- 提取字段（这是相对无障碍的最大优势：BIG_TEXT 完整可读）----
+        //      注意是**分字段**取，不是拼成一段：title 常是 App 名，
+        //      拼进正文会污染商户名。
+        //      必须在身份去重**之前**提取 —— 见下面 key 的构造。
+        Fields f = extractFields(n);
+        String text = f.flat;
+        if (text.isEmpty() || text.length() < 4) {
+            com.aron.autobill.core.NotifLog.record(System.currentTimeMillis(), pkg, f.title, text,
+                    com.aron.autobill.core.NotifLog.SKIP, "正文为空或过短");
+            return;
+        }
+
+        // ---- 第一道闸：通知身份 + 时间戳 + **正文指纹** ----
+        // 同一条通知会因更新进度、点亮屏幕、展开等原因反复投递。
+        // 【漏记根因】旧键 = 包名:ID:when —— 微信支付凭证通知**复用同一个
+        // 通知 ID 且 when 相同**，30 分钟内第二笔支付的键与第一笔一模一样，
+        // 被当成「重复投递」直接丢掉。用户连续付两笔，账本只有一笔。
+        // 键里加正文指纹后：同一条通知反复投递（内容不变）仍被去重，
+        // 同 ID 不同内容的新通知（真交易）正常放行。
+        String key = pkg + ":" + sbn.getId() + ":" + n.when + ":" + text.hashCode();
         long now = System.currentTimeMillis();
         Long last = seen.get(key);
         if (last != null && now - last < DEDUP_TTL_MS) {
@@ -202,17 +222,6 @@ public class BillNotificationListener extends NotificationListenerService {
         }
         seen.put(key, now);
         prune(now);
-
-        // ---- 提取字段（这是相对无障碍的最大优势：BIG_TEXT 完整可读）----
-        //      注意是**分字段**取，不是拼成一段：title 常是 App 名，
-        //      拼进正文会污染商户名。
-        Fields f = extractFields(n);
-        String text = f.flat;
-        if (text.isEmpty() || text.length() < 4) {
-            com.aron.autobill.core.NotifLog.record(now, pkg, f.title, text,
-                    com.aron.autobill.core.NotifLog.SKIP, "正文为空或过短");
-            return;
-        }
 
         // ---- 第二道闸：渠道/类型准入（在解析器之前）----
         // 这里是本轮精准度改造的核心：App 自己已经把通知分好类了
