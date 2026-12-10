@@ -20,6 +20,7 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -1308,22 +1309,110 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
-    /** 当天概况弹窗：支出 / 收入合计与笔数 */
+    /**
+     * 当天明细弹窗：跳转日期后直接看这一天每一笔的消费内容。
+     * 合计放标题下一行，正文按时间正序列出每笔（时间 · 商户 · 分类 · 金额），
+     * 点任意一笔进详情弹窗，可改可删，改完回来列表同步刷新。
+     */
     private void showDaySummary(long dayStart) {
         long dayEnd = dayStart + 86399999L;
-        long[] sums = store.sumByTypeRange(dayStart, dayEnd);
-        int expCnt = 0, incCnt = 0;
         SimpleDateFormat f = new SimpleDateFormat("M月d日 EEEE", Locale.CHINA);
+        SimpleDateFormat hm = new SimpleDateFormat("HH:mm", Locale.CHINA);
+        List<Bill> dayBills = new ArrayList<>();
+        long expFen = 0, incFen = 0;
+        int expCnt = 0, incCnt = 0;
         for (Bill b : store.recent(2000)) {
             if (b.ts < dayStart || b.ts > dayEnd) continue;
-            if (b.type == 1) expCnt++;
-            else if (b.type == 2) incCnt++;
+            dayBills.add(b);
+            if (b.type == 1) { expFen += b.amountFen; expCnt++; }
+            else if (b.type == 2) { incFen += b.amountFen; incCnt++; }
         }
+        // 时间正序：跟消费过程一致，从早上第一笔往下看
+        java.util.Collections.sort(dayBills, new java.util.Comparator<Bill>() {
+            @Override public int compare(Bill a, Bill b) {
+                return Long.compare(a.ts, b.ts);
+            }
+        });
+
+        int dp = Math.round(getResources().getDisplayMetrics().density);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+
+        if (dayBills.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("这一天没有记账\n（该日期前的账单不会因为跳转凭空出现）");
+            empty.setTextColor(col(R.color.ink_sub));
+            empty.setTextSize(13);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(0, dp * 14, 0, dp * 14);
+            box.addView(empty, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            for (final Bill b : dayBills) {
+                LinearLayout row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp * 2, dp * 9, dp * 2, dp * 9);
+
+                LinearLayout left = new LinearLayout(this);
+                left.setOrientation(LinearLayout.VERTICAL);
+                TextView l1 = new TextView(this);
+                String merchant = b.merchant == null || b.merchant.isEmpty()
+                        ? "未识别商户" : b.merchant;
+                l1.setText(merchant);
+                l1.setTextColor(col(R.color.ink));
+                l1.setTextSize(14);
+                l1.setTypeface(null, Typeface.BOLD);
+                left.addView(l1);
+                TextView l2 = new TextView(this);
+                String cat = b.category == null || b.category.isEmpty() ? "" : " · " + b.category;
+                l2.setText(hm.format(new Date(b.ts)) + cat);
+                l2.setTextColor(col(R.color.ink_sub));
+                l2.setTextSize(11);
+                l2.setPadding(0, dp, 0, 0);
+                left.addView(l2);
+
+                TextView amt = new TextView(this);
+                boolean income = b.type == 2;
+                amt.setText((income ? "+" : "-") + "¥" + fmt(b.amountFen));
+                amt.setTextColor(col(income ? R.color.income : R.color.expense));
+                amt.setTextSize(14);
+                amt.setTypeface(null, Typeface.BOLD);
+
+                row.addView(left, new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                row.addView(amt, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                // 点击进详情：改日期、改分类、删掉误记的都在老地方
+                row.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        new BillDetailDialog(MainActivity.this, store, b.id,
+                                new BillDetailDialog.OnChanged() {
+                                    @Override public void onChanged() { reload(); }
+                                }).show();
+                    }
+                });
+                box.addView(row, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+        }
+
+        String title = f.format(new Date(dayStart));
+        String sub = "支出 ¥" + fmt(expFen) + " · " + expCnt + " 笔"
+                + (incCnt > 0 ? "　收入 ¥" + fmt(incFen) + " · " + incCnt + " 笔" : "");
+        TextView head = new TextView(this);
+        head.setText(sub);
+        head.setTextColor(col(R.color.ink_sub));
+        head.setTextSize(12);
+        head.setPadding(dp * 6, dp * 2, dp * 6, dp * 6);
+        box.addView(head, 0, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         new MaterialAlertDialogBuilder(this)
-                .setTitle(f.format(new Date(dayStart)) + "概况")
-                .setMessage("支出 ¥" + fmt(sums[0]) + " · " + expCnt + " 笔\n"
-                        + "收入 ¥" + fmt(sums[1]) + " · " + incCnt + " 笔\n\n"
-                        + "折线图已定位到当天的数据点，点击可再看金额气泡。")
+                .setTitle(title)
+                .setView(scroll)
                 .setPositiveButton("知道了", null)
                 .show();
     }

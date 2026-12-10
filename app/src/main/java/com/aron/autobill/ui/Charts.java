@@ -365,14 +365,28 @@ public class Charts {
             float chartH = h - padB - padT;
 
             // 纵轴基准恒为 0：曲线永远画在基线上方，不下负轴。
-            // 顶部留白：按最大值上浮 15% 再取「整刻度」，曲线不会贴到上边界，
-            // 刻度线也落在整齐的数值上（0 / 整 / 整 / 整）。
+            // 顶部留白定在 1/5~1/6：按 1/5.5 的目标留白在 2~6 段刻度里挑
+            // 「整刻度 × 段数」的组合。旧版固定 3 段、刻度阶梯只有 1/2/2.5/5，
+            // 遇到 188 这类数字刻度会跳档（50→100），上方空出四成；
+            // 放宽刻度阶梯并让段数自适应后，留白稳定贴着目标区间。
             float rawMax = 0;
             for (float v : values) if (v > rawMax) rawMax = v;
             if (refValue > rawMax) rawMax = refValue;   // 参照线同样不能出界
             if (rawMax <= 0) rawMax = 1;   // 全 0 时给最小刻度，避免除零
-            float step = niceStep(rawMax * 1.15f / 3f);
-            float max = step * 3f;   // 3 段刻度，4 条横线
+            float step = niceStep(rawMax * 1.2f / 3f), max = step * 3f;
+            int segs = 3;
+            float bestScore = Float.MAX_VALUE;
+            for (int n = 2; n <= 6; n++) {
+                float candStep = niceStep(rawMax * 1.2f / n);
+                float candMax = candStep * n;
+                float head = 1f - rawMax / candMax;      // 顶部留白占比
+                boolean zone = head >= 0.163f && head <= 0.21f;   // 1/6 ~ 1/5
+                float score = Math.abs(head - 1f / 5.5f) + (zone ? 0f : 0.5f);
+                if (score < bestScore) {
+                    step = candStep; max = candMax; segs = n;
+                    bestScore = score;
+                }
+            }
 
             // 网格横线 + 左侧金额刻度
             paint.setStyle(Paint.Style.STROKE);
@@ -380,11 +394,11 @@ public class Charts {
             paint.setColor(gridColor);
             textPaint.setTextAlign(Paint.Align.RIGHT);
             textPaint.setTextSize(Ui.dp(getContext(), 9));
-            for (int i = 0; i <= 3; i++) {
-                float y = padT + chartH * i / 3f;
+            for (int i = 0; i <= segs; i++) {
+                float y = padT + chartH * i / segs;
                 canvas.drawLine(padL, y, w - padR, y, paint);
                 textPaint.setColor(labelColor);
-                canvas.drawText(fmtTick(step * (3 - i)), padL - Ui.dp(getContext(), 5),
+                canvas.drawText(fmtTick(step * (segs - i)), padL - Ui.dp(getContext(), 5),
                         y + Ui.dp(getContext(), 3), textPaint);
             }
 
@@ -500,8 +514,10 @@ public class Charts {
         }
 
         /**
-         * 把任意正值向上取到 1 / 2 / 2.5 / 5 / 10 × 10^n 的「整刻度」，
-         * 纵轴刻度线落在人眼好读的数值上。
+         * 把任意正值向上取到 1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 8 / 10 × 10^n
+         * 的「整刻度」，纵轴刻度线落在人眼好读的数值上。
+         * 比旧阶梯（1/2/2.5/5）多了 1.5/3/4/6/8 五档：
+         * 阶梯越密，顶部留白越能贴住 1/5~1/6 的目标（跳档从最高 2 倍压到 1.6 倍）。
          */
         private static float niceStep(float raw) {
             if (raw <= 0) return 1;
@@ -510,9 +526,14 @@ public class Charts {
             float f = (float) (raw / base);
             float m;
             if (f <= 1) m = 1;
+            else if (f <= 1.5f) m = 1.5f;
             else if (f <= 2) m = 2;
             else if (f <= 2.5f) m = 2.5f;
+            else if (f <= 3) m = 3;
+            else if (f <= 4) m = 4;
             else if (f <= 5) m = 5;
+            else if (f <= 6) m = 6;
+            else if (f <= 8) m = 8;
             else m = 10;
             return (float) (m * base);
         }
